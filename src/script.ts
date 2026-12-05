@@ -17,6 +17,10 @@ const hourlyForecast = document.getElementById("hourlyForecast");
 
 const unitsBtn = document.getElementById("unitsBtn");
 const unitsMenu = document.getElementById("unitsMenu");
+const hourlyDayMenu = document.getElementById("hourlyDayMenu");
+let latestWeatherData: WeatherData | null = null;
+
+let selectedDate = "";
 
 if (!(searchInput instanceof HTMLInputElement)) {
   throw new Error("Search input not found!");
@@ -54,6 +58,7 @@ console.log("All dashboard elements connected successfully!");
 
 interface WeatherData {
   current: {
+    time: string;
     temperature_2m: number;
     apparent_temperature: number;
     relative_humidity_2m: number;
@@ -76,29 +81,150 @@ interface WeatherData {
   };
 }
 
+interface UnitSettings {
+  temperature: "celsius" | "fahrenheit";
+  wind: "kmh" | "mph";
+  precipitation: "mm" | "inches";
+}
+
+let units: UnitSettings = {
+  temperature: "celsius",
+  wind: "kmh",
+  precipitation: "mm",
+};
+
+function formatTemperature(value: number): string {
+  if (units.temperature === "fahrenheit") {
+    return `${Math.round((value * 9) / 5 + 32)}°F`;
+  }
+
+  return `${Math.round(value)}°C`;
+}
+
+function formatWind(value: number): string {
+  if (units.wind === "mph") {
+    return `${(value * 0.621371).toFixed(1)} mph`;
+  }
+
+  return `${value} km/h`;
+}
+
+function formatPrecipitation(value: number): string {
+  if (units.precipitation === "inches") {
+    return `${(value / 25.4).toFixed(2)} in`;
+  }
+
+  return `${value} mm`;
+}
+
+function updateUnitsLabel(): void {
+  if (!unitsMenu) return;
+
+  const label = unitsMenu.querySelector("#unitsSwitchBtn");
+
+  if (!label) return;
+
+  const isMetric =
+    units.temperature === "celsius" &&
+    units.wind === "kmh" &&
+    units.precipitation === "mm";
+
+  const isImperial =
+    units.temperature === "fahrenheit" &&
+    units.wind === "mph" &&
+    units.precipitation === "inches";
+
+  if (isMetric) {
+    label.textContent = "Switch to Imperial";
+  } else if (isImperial) {
+    label.textContent = "Switch to Metric";
+  } else {
+    label.textContent = "Switch to Metric";
+  }
+}
+
+function updateUnitSelection(): void {
+  if (!unitsMenu) return;
+  const options = unitsMenu.querySelectorAll<HTMLButtonElement>(".option");
+
+  options.forEach((option) => {
+    const group = option.dataset.group;
+    const value = option.dataset.value;
+    const check = option.querySelector(".check");
+
+    let isSelected = false;
+
+    if (group === "temperature") {
+      isSelected = value === units.temperature;
+    } else if (group === "wind") {
+      isSelected = value === units.wind;
+    } else if (group === "precipitation") {
+      isSelected = value === units.precipitation;
+    }
+
+    if (check) {
+      check.classList.toggle("hidden", !isSelected);
+    }
+  });
+
+  updateUnitsLabel();
+}
+
+function updateWeatherUnits(): void {
+  if (!latestWeatherData) return;
+
+  const data = latestWeatherData;
+
+  if (!currentTemp || !feelsLike || !wind || !precipitation) {
+    return;
+  }
+
+  currentTemp.textContent = formatTemperature(data.current.temperature_2m);
+
+  feelsLike.textContent = formatTemperature(data.current.apparent_temperature);
+
+  wind.textContent = formatWind(data.current.wind_speed_10m);
+
+  precipitation.textContent = formatPrecipitation(data.current.precipitation);
+
+  renderDailyForecast(data);
+
+  if (selectedDate !== "") {
+    renderHourlyForecast(data, selectedDate);
+  }
+
+  updateUnitSelection();
+}
+
 function isWeatherData(data: unknown): data is WeatherData {
   if (
     typeof data !== "object" ||
     data === null ||
     !("current" in data) ||
-    !("daily" in data)
+    !("daily" in data) ||
+    !("hourly" in data)
   ) {
     return false;
   }
 
   const current = data.current;
   const daily = data.daily;
+  const hourly = data.hourly;
 
   if (
     typeof current !== "object" ||
     current === null ||
     typeof daily !== "object" ||
-    daily === null
+    daily === null ||
+    typeof hourly !== "object" ||
+    hourly === null
   ) {
     return false;
   }
 
   return (
+    "time" in current &&
+    typeof current.time === "string" &&
     "temperature_2m" in current &&
     typeof current.temperature_2m === "number" &&
     "apparent_temperature" in current &&
@@ -122,7 +248,16 @@ function isWeatherData(data: unknown): data is WeatherData {
     daily.temperature_2m_max.every((item) => typeof item === "number") &&
     "temperature_2m_min" in daily &&
     Array.isArray(daily.temperature_2m_min) &&
-    daily.temperature_2m_min.every((item) => typeof item === "number")
+    daily.temperature_2m_min.every((item) => typeof item === "number") &&
+    "time" in hourly &&
+    Array.isArray(hourly.time) &&
+    hourly.time.every((item) => typeof item === "string") &&
+    "temperature_2m" in hourly &&
+    Array.isArray(hourly.temperature_2m) &&
+    hourly.temperature_2m.every((item) => typeof item === "number") &&
+    "weather_code" in hourly &&
+    Array.isArray(hourly.weather_code) &&
+    hourly.weather_code.every((item) => typeof item === "number")
   );
 }
 
@@ -193,8 +328,8 @@ function renderDailyForecast(data: WeatherData): void {
     });
 
     const icon = getWeatherIcon(weatherCode);
-    const maxTemp = Math.round(maxTemperature);
-    const minTemp = Math.round(minTemperature);
+    const maxTemp = formatTemperature(maxTemperature);
+    const minTemp = formatTemperature(minTemperature);
 
     const card = document.createElement("div");
 
@@ -220,6 +355,73 @@ function renderDailyForecast(data: WeatherData): void {
   });
 }
 
+function renderHourlyForecast(data: WeatherData, selectedDate: string): void {
+  if (!hourlyForecast) return;
+
+  hourlyForecast.innerHTML = "";
+
+  const hourlyItems = data.hourly.time
+    .map((time, index) => ({
+      time,
+      temperature: data.hourly.temperature_2m[index],
+      weatherCode: data.hourly.weather_code[index],
+    }))
+    .filter(
+      (
+        item,
+      ): item is {
+        time: string;
+        temperature: number;
+        weatherCode: number;
+      } =>
+        item.time.startsWith(selectedDate) &&
+        item.temperature !== undefined &&
+        item.weatherCode !== undefined &&
+        (selectedDate !== data.current.time.slice(0, 10) ||
+          item.time >= data.current.time),
+    )
+    .slice(0, 8);
+
+  hourlyItems.forEach((item) => {
+    const date = new Date(item.time);
+
+    const time = date.toLocaleTimeString("en-US", {
+      hour: "numeric",
+      hour12: true,
+    });
+
+    const icon = getWeatherIcon(item.weatherCode);
+
+    const temperature = formatTemperature(item.temperature);
+
+    const card = document.createElement("div");
+
+    card.className =
+      "flex items-center justify-between bg-[hsl(243,23%,28%)] border border-white/5 rounded-lg px-3 py-2.5";
+
+    card.innerHTML = `
+      <div class="flex items-center gap-3">
+        <img
+          src="${icon}"
+          class="w-6 h-6 object-contain"
+          alt="Weather condition"
+        >
+
+        <span class="text-sm">${time}</span>
+      </div>
+
+      <span class="text-sm text-gray-300">
+        ${temperature}°
+      </span>
+    `;
+
+    hourlyForecast.appendChild(card);
+  });
+
+  if (hourlyItems.length === 0) {
+    hourlyForecast.textContent = "No hourly forecast available.";
+  }
+}
 async function getWeather(
   latitude: number,
   longitude: number,
@@ -227,8 +429,7 @@ async function getWeather(
   country: string,
 ): Promise<void> {
   try {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,precipitation,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=7&timezone=auto`;
-
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,precipitation,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&hourly=temperature_2m,weather_code&forecast_days=7&timezone=auto`;
     const response = await fetch(url);
 
     if (!response.ok) {
@@ -241,9 +442,28 @@ async function getWeather(
       throw new Error("Invalid weather data received.");
     }
 
+    latestWeatherData = data;
     renderDailyForecast(data);
 
+    const firstDate = data.daily.time[0];
+
+    if (firstDate === undefined) {
+      throw new Error("No forecast date available.");
+    }
+
+    selectedDate = firstDate;
+
+    renderHourlyForecast(data, selectedDate);
+    selectedDate = firstDate;
+
+    renderHourlyDayOptions(data);
+
+    updateHourlyDayButton("Today");
+
+    renderHourlyForecast(data, selectedDate);
+
     console.log("Seven-day forecast:", data.daily);
+    console.log("Hourly forecast:", data.hourly);
 
     if (
       !cityName ||
@@ -260,16 +480,14 @@ async function getWeather(
 
     cityName.textContent = `${city}, ${country}`;
 
-    currentTemp.textContent = `${Math.round(data.current.temperature_2m)}°`;
+    currentTemp.textContent = formatTemperature(data.current.temperature_2m);
 
-    weatherIcon.src = getWeatherIcon(data.current.weather_code);
-    weatherIcon.alt = "Current weather condition";
-
-    feelsLike.textContent = `${Math.round(data.current.apparent_temperature)}°`;
+    feelsLike.textContent = formatTemperature(
+      data.current.apparent_temperature,
+    );
     humidity.textContent = `${data.current.relative_humidity_2m}%`;
-    wind.textContent = `${data.current.wind_speed_10m} km/h`;
-    precipitation.textContent = `${data.current.precipitation} mm`;
-
+    wind.textContent = formatWind(data.current.wind_speed_10m);
+    precipitation.textContent = formatPrecipitation(data.current.precipitation);
     currentDate.textContent = new Date().toLocaleDateString("en-US", {
       weekday: "long",
       month: "short",
@@ -281,6 +499,56 @@ async function getWeather(
   } catch (error) {
     console.error("Weather error:", error);
   }
+}
+
+function updateHourlyDayButton(label: string): void {
+  if (!(hourlyDay instanceof HTMLButtonElement)) return;
+
+  hourlyDay.textContent = label;
+
+  const icon = document.createElement("img");
+
+  icon.src = "./assets/images/icon-dropdown.svg";
+  icon.alt = "Dropdown";
+  icon.className = "w-3 h-3";
+
+  hourlyDay.appendChild(icon);
+}
+
+function renderHourlyDayOptions(data: WeatherData): void {
+  if (!hourlyDayMenu) return;
+
+  hourlyDayMenu.innerHTML = "";
+
+  data.daily.time.forEach((date, index) => {
+    const day = new Date(`${date}T00:00:00`);
+
+    const label =
+      index === 0
+        ? "Today"
+        : day.toLocaleDateString("en-US", {
+            weekday: "long",
+          });
+
+    const option = document.createElement("button");
+
+    option.textContent = label;
+
+    option.className =
+      "block w-full text-left px-3 py-2 text-sm rounded-lg hover:bg-white/10";
+
+    option.addEventListener("click", () => {
+      selectedDate = date;
+
+      updateHourlyDayButton(label);
+
+      renderHourlyForecast(data, selectedDate);
+
+      hourlyDayMenu.classList.add("hidden");
+    });
+
+    hourlyDayMenu.appendChild(option);
+  });
 }
 
 async function searchCity(): Promise<void> {
@@ -353,3 +621,78 @@ searchInput.addEventListener("keydown", (event: KeyboardEvent) => {
     searchCity();
   }
 });
+
+hourlyDay.addEventListener("click", () => {
+  if (hourlyDayMenu) {
+    hourlyDayMenu.classList.toggle("hidden");
+  }
+});
+
+document.addEventListener("click", (event: MouseEvent) => {
+  const target = event.target;
+
+  if (
+    target instanceof Node &&
+    !hourlyDay.contains(target) &&
+    hourlyDayMenu &&
+    !hourlyDayMenu.contains(target)
+  ) {
+    hourlyDayMenu.classList.add("hidden");
+  }
+});
+
+if (unitsBtn && unitsMenu) {
+  unitsBtn.addEventListener("click", () => {
+    unitsMenu.classList.toggle("hidden");
+  });
+
+  const unitOptions = unitsMenu.querySelectorAll<HTMLButtonElement>(".option");
+
+  unitOptions.forEach((option) => {
+    option.addEventListener("click", () => {
+      const group = option.dataset.group;
+      const value = option.dataset.value;
+
+      if (group === "temperature") {
+        if (value === "celsius" || value === "fahrenheit") {
+          units.temperature = value;
+        }
+      }
+
+      if (group === "wind") {
+        if (value === "kmh" || value === "mph") {
+          units.wind = value;
+        }
+      }
+
+      if (group === "precipitation") {
+        if (value === "mm" || value === "inches") {
+          units.precipitation = value;
+        }
+      }
+
+      updateWeatherUnits();
+    });
+  });
+
+  const unitsSwitchBtn = unitsMenu.querySelector("#unitsSwitchBtn");
+
+  unitsSwitchBtn?.addEventListener("click", () => {
+    const isMetric =
+      units.temperature === "celsius" &&
+      units.wind === "kmh" &&
+      units.precipitation === "mm";
+
+    if (isMetric) {
+      units.temperature = "fahrenheit";
+      units.wind = "mph";
+      units.precipitation = "inches";
+    } else {
+      units.temperature = "celsius";
+      units.wind = "kmh";
+      units.precipitation = "mm";
+    }
+
+    updateWeatherUnits();
+  });
+}
